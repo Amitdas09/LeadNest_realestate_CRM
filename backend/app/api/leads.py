@@ -7,7 +7,7 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.access import get_lead, is_manager, scope_leads, users_by_id
+from app.api.access import get_lead, is_manager, scope_leads, search_leads, users_by_id
 from app.api.deps import get_current_user
 from app.api.serializers import conversation_out, lead_summary, needs_review, user_ref
 from app.core.db import get_db
@@ -46,13 +46,7 @@ TRANSITIONS: dict[str, set[str]] = {
 
 
 def _base_filters(stmt, *, q, status, priority, owner, property_id, form_id, mode, consent):
-    if q:
-        like = f"%{q.strip()}%"
-        digits = "".join(c for c in q if c.isdigit())
-        conds = [Lead.full_name.ilike(like), Lead.email.ilike(like), Lead.external_lead_id.ilike(like)]
-        if len(digits) >= 4:
-            conds.append(Lead.phone_e164.like(f"%{digits}%"))
-        stmt = stmt.where(or_(*conds))
+    stmt = search_leads(stmt, q)
     if status:
         stmt = stmt.where(Lead.status == status)
     if priority:

@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ArrowLeft, Building2, CalendarClock, ChevronRight, Download, Inbox, LayoutDashboard, LogOut, Menu, MessageSquare, Plus, Search, Settings, Workflow, X } from "lucide-react";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import { SearchBox } from "./SearchBox";
 import { isManager, useAuth } from "../lib/auth";
 import { BRAND, LogoMark, Wordmark } from "../lib/brand";
 import { timeAgo } from "../lib/format";
@@ -78,7 +79,6 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const nav = useNavigate();
   const { pathname } = useLocation();
-  const [q, setQ] = useState("");
   const [searchOpen, setSearchOpen] = useState(false); // phone: search bar under the header
   const [moreOpen, setMoreOpen] = useState(false); // phone: "More" sheet
   const searchRef = useRef<HTMLInputElement>(null);
@@ -101,7 +101,6 @@ export default function Layout() {
   }, []);
   useEffect(() => { setMoreOpen(false); setSearchOpen(false); }, [pathname]);
   useEffect(() => { if (searchOpen) mobileSearchRef.current?.focus(); }, [searchOpen]);
-  const search = (e: FormEvent) => { e.preventDefault(); setSearchOpen(false); nav(`/leads?q=${encodeURIComponent(q)}`); };
 
   const items = [
     { to: "/", end: true, label: "Home", icon: LayoutDashboard },
@@ -165,11 +164,7 @@ export default function Layout() {
               <StatusPill to="/imports" ok={sync ? sync.ok : null} label="Sheet sync" detail={sync ? timeAgo(sync.at) : undefined} />
             </div>
           )}
-          <form onSubmit={search} role="search" className="relative w-56 xl:w-72">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-ink-4" aria-hidden />
-            <input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search leads" placeholder="Search leads" className="input bg-canvas pl-9 pr-9" />
-            <kbd className="pointer-events-none absolute right-3 top-2 rounded border border-line bg-white px-1.5 font-mono text-2xs text-ink-4">/</kbd>
-          </form>
+          <SearchBox ref={searchRef} shortcut className="w-56 xl:w-72" placeholder="Search name, phone, lead ID" />
           <button onClick={() => nav("/leads?add=1")} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-700 px-3.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-brand-800">
             <Plus className="h-4 w-4" /> Add lead
           </button>
@@ -193,11 +188,9 @@ export default function Layout() {
             </button>
           </div>
           {searchOpen && (
-            <form onSubmit={search} role="search" className="relative px-3 pb-3">
-              <Search className="pointer-events-none absolute left-6 top-3 h-4 w-4 text-ink-4" aria-hidden />
-              <input ref={mobileSearchRef} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search leads" enterKeyHint="search"
-                placeholder="Name, phone or lead ID" className="input h-10 bg-canvas pl-9" />
-            </form>
+            <div className="px-3 pb-3">
+              <SearchBox ref={mobileSearchRef} placeholder="Name, phone or lead ID" onDone={() => setSearchOpen(false)} />
+            </div>
           )}
         </header>
 

@@ -12,7 +12,7 @@ tap-to-answer questionnaire, and land in your team's inbox already scored and as
 ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![WhatsApp Cloud API](https://img.shields.io/badge/WhatsApp-Cloud%20API-25D366?logo=whatsapp&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-98%20passing-16A34A)
+![Tests](https://img.shields.io/badge/tests-99%20passing-16A34A)
 
 <img src="docs/screenshots/dashboard.png" alt="LeadNest dashboard" width="900" />
 
@@ -231,7 +231,7 @@ After the last answer, each lead is scored automatically (rules are editable in 
 | Messaging | WhatsApp Business Cloud API (Graph API) |
 | Lead source | Google Sheets API via a read-only service account |
 | Local infra | Docker Compose (PostgreSQL, Redis) |
-| Testing | pytest (98 tests against a real PostgreSQL database) |
+| Testing | pytest (99 tests against a real PostgreSQL database) |
 
 ---
 

@@ -1,9 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { AlertTriangle, ArrowLeft, Bot, Check, CheckCheck, Clock, ExternalLink, FileText, Film, Image as ImageIcon, Info, Lock, MessageSquare, Mic, Music, Paperclip, Search, SendHorizontal, StickyNote, Trash2, UserRound, X, XCircle } from "lucide-react";
 import { FormEvent, Fragment, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Avatar, Button, ConsentChip, Empty, ErrorBox, Loading, ModeChip, PriorityChip, StatusChip, Tabs, useToast } from "../components/ui";
+import { useDebounced } from "../components/SearchBox";
 import { MediaView, fmtSize, hasCaption, useRecorder, voiceFileName } from "../components/ChatMedia";
 import { api, upload } from "../lib/api";
 import { clock, dayLabel, timeAgo } from "../lib/format";
@@ -15,10 +16,12 @@ export default function Conversations() {
   const nav = useNavigate();
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
+  const term = useDebounced(q.trim(), 250);
   const list = useQuery({
-    queryKey: ["conversations", filter, q],
-    queryFn: () => api("/api/v1/conversations", { query: { filter, q } }),
+    queryKey: ["conversations", filter, term],
+    queryFn: () => api("/api/v1/conversations", { query: { filter, q: term } }),
     refetchInterval: 4000,
+    placeholderData: keepPreviousData,                 // no flicker to "loading" while typing
   });
 
   useEffect(() => {
@@ -35,14 +38,17 @@ export default function Conversations() {
             <span className="text-xs text-ink-3">{list.data?.items?.length ?? "…"}</span></div>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-3 h-4 w-4 text-ink-4 sm:top-2" aria-hidden />
-            <input aria-label="Search conversations" className="input pl-8 sm:h-8 sm:text-xs" placeholder="Search by name" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input aria-label="Search conversations" className="input pl-8 pr-8 sm:h-8 sm:text-xs" placeholder="Search name, phone, property" value={q} onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setQ("")} enterKeyHint="search" />
+            {q && <button type="button" onClick={() => setQ("")} aria-label="Clear search"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-ink-4 hover:bg-slate-100 hover:text-ink"><X className="h-3.5 w-3.5" /></button>}
           </div>
           <Tabs value={filter} onChange={setFilter} className="flex w-full" size="sm"
             items={[{ value: "all", label: "All" }, { value: "mine", label: "Mine" }, { value: "unread", label: "Unread" }, { value: "handoff", label: "Waiting" }, { value: "human", label: "Human" }]} />
         </div>
         <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
           {list.isLoading ? <Loading rows={6} /> : list.data.items.length === 0 ? (
-            <Empty title="No conversations" hint="A conversation appears once the first WhatsApp message is sent or received." icon={<MessageSquare className="h-5 w-5" />} />
+            <Empty title={term ? `No chats match “${term}”` : "No conversations"} hint={term ? "Try a name, phone number, lead ID or property." : "A conversation appears once the first WhatsApp message is sent or received."} icon={<MessageSquare className="h-5 w-5" />} />
           ) : list.data.items.map((c: any) => {
             const active = c.conversation_id === convId;
             return (

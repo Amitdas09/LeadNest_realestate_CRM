@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.access import get_lead, is_manager, scope_leads, users_by_id
+from app.api.access import get_lead, is_manager, scope_leads, search_leads, users_by_id
 from app.api.deps import get_current_user
 from app.api.serializers import conversation_out, lead_summary, message_out
 from app.core.db import get_db
@@ -47,8 +47,7 @@ def list_conversations(
         stmt = stmt.where(Conversation.mode == "human")
     elif filter == "handoff":
         stmt = stmt.where(Conversation.state == "handoff", Conversation.mode == "bot")
-    if q:
-        stmt = stmt.where(Lead.full_name.ilike(f"%{q}%"))
+    stmt = search_leads(stmt, q)
     leads = db.scalars(stmt.order_by(Conversation.last_message_at.desc()).limit(100)).unique().all()
     users = users_by_id(db)
     return {"items": [{**lead_summary(l, users),

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Download, Search, SlidersHorizontal, X } fro
 import { FormEvent, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Avatar, Button, ConsentChip, Empty, ErrorBox, Field, Loading, Modal, ModeChip, PageHeader, PriorityChip, StatusChip, Tabs, Toggle, useToast } from "../components/ui";
+import { useDebounced } from "../components/SearchBox";
 import { api } from "../lib/api";
 import { isManager, useAuth } from "../lib/auth";
 import { STATUS_LABEL, timeAgo } from "../lib/format";
@@ -32,6 +33,16 @@ export default function Leads() {
   const page = Number(params.page || 0);
   const set = (k: string, v: string) => { const n = new URLSearchParams(sp); v ? n.set(k, v) : n.delete(k); n.delete("page"); setSp(n); };
   const setPage = (p: number) => { const n = new URLSearchParams(sp); n.set("page", String(p)); setSp(n); };
+  // Search box: filters as you type (after a short pause) and follows the URL (header search, Clear).
+  const urlQ = sp.get("q") || "";
+  const [term, setTerm] = useState(urlQ);
+  const typed = useDebounced(term.trim(), 350);
+  useEffect(() => { setTerm(urlQ); }, [urlQ]);
+  useEffect(() => {
+    if (typed === urlQ.trim()) return;
+    const n = new URLSearchParams(sp); typed ? n.set("q", typed) : n.delete("q"); n.delete("page");
+    setSp(n, { replace: true });                       // typing doesn't fill the Back history
+  }, [typed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const opts = useQuery({ queryKey: ["lead-options"], queryFn: () => api("/api/v1/leads/meta/options") });
   const { data, isLoading, error, isFetching } = useQuery({
@@ -74,8 +85,10 @@ export default function Leads() {
         <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
           <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
             <Search className="pointer-events-none absolute left-2.5 top-3 h-4 w-4 text-ink-4 sm:top-2" aria-hidden />
-            <input aria-label="Search leads" className="input pl-8 sm:h-8 sm:text-xs" placeholder="Search name, phone, lead ID" defaultValue={params.q || ""}
-              enterKeyHint="search" onKeyDown={(e) => e.key === "Enter" && set("q", (e.target as HTMLInputElement).value)} />
+            <input aria-label="Search leads" className="input pl-8 pr-8 sm:h-8 sm:text-xs" placeholder="Search name, phone, lead ID, property" value={term}
+              enterKeyHint="search" onChange={(e) => setTerm(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); set("q", term.trim()); } }} />
+            {term && <button type="button" onClick={() => { setTerm(""); set("q", ""); }} aria-label="Clear search"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-ink-4 hover:bg-slate-100 hover:text-ink"><X className="h-3.5 w-3.5" /></button>}
           </div>
           <Button variant="secondary" className="sm:hidden" onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters}>
             <SlidersHorizontal className="h-4 w-4" /> Filters{activeFilters > 0 && <span className="rounded-full bg-brand-700 px-1.5 text-2xs text-white">{activeFilters}</span>}
