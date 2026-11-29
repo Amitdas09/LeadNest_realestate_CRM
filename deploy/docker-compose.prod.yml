@@ -32,6 +32,7 @@ services:
       CORS_ORIGINS: '["https://${DOMAIN}"]'
     volumes:
       - ../secrets:/app/secrets:ro      # google-service-account.json + whatsapp.env
+      - media:/app/data                 # files and voice notes sent/received in chats
     depends_on:
       db:
         condition: service_healthy
@@ -53,5 +54,6 @@ services:
 
 volumes:
   pgdata:
+  media:
   caddy_data:
   caddy_config:

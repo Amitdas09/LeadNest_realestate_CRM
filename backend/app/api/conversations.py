@@ -1,6 +1,8 @@
+import mimetypes
 import uuid
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -13,7 +15,8 @@ from app.core.db import get_db
 from app.core.errors import ApiError
 from app.models import Conversation, Lead, Message, User
 from app.services import conversations as engine
-from app.services import signals
+from app.services import media as media_files
+from app.services import signals, whatsapp
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
 
@@ -151,3 +154,65 @@ def send(conv_id: uuid.UUID, body: SendBody, db: Session = Depends(get_db),
         raise ApiError(409, "duplicate", "This message was already sent.") from None
     signals.kick_outbox()
     return message_out(m, users_by_id(db))
+
+
+@router.post("/{conv_id}/media", status_code=201)
+def send_media(conv_id: uuid.UUID, file: UploadFile = File(...), caption: str = Form("", max_length=1024),
+               voice: bool = Form(False), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Send a file (PDF, doc, image, video, audio) or a voice note recorded in the browser."""
+    conv, lead = _conv(db, conv_id, user)
+    engine.check_can_send_media(db, conv, lead)       # fail fast, before storing or uploading anything
+    data = file.file.read(media_files.MAX_DOCUMENT + 1)
+    if not data:
+        raise ApiError(422, "empty_file", "The file is empty.")
+    if len(data) > media_files.MAX_DOCUMENT:
+        raise ApiError(413, "file_too_large", "This file is larger than WhatsApp's 100 MB limit.")
+    name = media_files.safe_name(file.filename or ("voice-note.webm" if voice else "file"))
+    mime = media_files.guess_mime(name, file.content_type)
+    stored = media_files.store(data, name)
+    if voice:
+        stored = media_files.to_voice_note(stored)
+        name, mime, kind = "voice-note.ogg", "audio/ogg", "voice"
+        size = (media_files.media_dir() / stored).stat().st_size
+        if size > media_files.RULES["audio"][1]:
+            raise ApiError(413, "file_too_large", "Voice notes can be up to 16 MB.")
+    else:
+        kind, size = media_files.classify(mime, len(data)), len(data)
+    try:
+        media_id = whatsapp.upload_media(str(media_files.media_dir() / stored), mime, name)
+    except whatsapp.WhatsAppError as exc:
+        (media_files.media_dir() / stored).unlink(missing_ok=True)
+        raise ApiError(502, f"whatsapp_{exc.code}", exc.message) from None
+    m = engine.agent_send_media(db, conv, lead, user, kind=kind, media_id=media_id,
+                                caption=caption.strip() if kind in ("image", "video", "document") else "",
+                                media={"file": stored, "name": name, "mime": mime, "size": size, "wa_id": media_id})
+    db.commit()
+    signals.kick_outbox()
+    return message_out(m, users_by_id(db))
+
+
+@router.get("/{conv_id}/media/{message_id}")
+def get_media(conv_id: uuid.UUID, message_id: uuid.UUID, db: Session = Depends(get_db),
+              user: User = Depends(get_current_user)):
+    """A file in the chat. Files the customer sent are downloaded from WhatsApp the first time."""
+    conv, _ = _conv(db, conv_id, user)
+    m = db.get(Message, message_id)
+    if m is None or m.conversation_id != conv.id or not (m.payload or {}).get("media"):
+        raise ApiError(404, "not_found", "File not found.")
+    info = dict(m.payload["media"])
+    if not info.get("file"):
+        if not info.get("id"):
+            raise ApiError(404, "not_found", "File not found.")
+        try:
+            data, mime = whatsapp.download_media(info["id"])
+        except whatsapp.WhatsAppError as exc:
+            raise ApiError(502, "whatsapp_error", exc.message) from None
+        ext = mimetypes.guess_extension(mime.split(";")[0]) or ""
+        info.update(file=media_files.store(data, f"file{ext}"), mime=info.get("mime") or mime, size=len(data))
+        m.payload = {**m.payload, "media": info}
+        db.commit()
+    path = media_files.media_dir() / info["file"]
+    if not path.is_file():
+        raise ApiError(410, "gone", "This file is no longer stored on the server.")
+    return FileResponse(path, media_type=info.get("mime") or "application/octet-stream",
+                        filename=info.get("name") or path.name, content_disposition_type="inline")

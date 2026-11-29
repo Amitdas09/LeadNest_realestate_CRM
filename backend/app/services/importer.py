@@ -53,6 +53,7 @@ FIELD_ALIASES: dict[str, list[str]] = {
     # Extra form answers: kept with the lead (raw) and shown on the lead page.
     "preferred_location": ["preferred_location", "preferred_area", "location_preference", "preferred_locality"],
     "details": ["property_details", "details", "message", "comments", "notes", "additional_details"],
+    "purpose": ["purpose", "buying_purpose", "purpose_of_purchase", "what_are_you_primarily_looking_for"],
 }
 FORM_ANSWER_LABELS = {"interest": "Looking for", "budget": "Budget", "preferred_location": "Preferred location",
                       "timeline": "Plans to buy", "details": "Details"}
@@ -270,6 +271,8 @@ def resolve_property_and_flow(db: Session, form: LeadForm | None, v: dict[str, s
         prop = _match_property(db, v["form_name"])
     else:
         prop = form.prop if form else None
+    if prop is not None and prop.flow_id is not None:
+        return prop, prop.flow_id  # this property has its own question flow
     key = infer_flow_key(f"{v.get('interest', '')} {v.get('form_name', '')}") or (prop.property_type if prop else None)
     flow_id = None
     if key:
@@ -338,7 +341,7 @@ def _sync_existing(db: Session, parsed: list[ParsedRow], existing: set[str]) -> 
     return started
 
 
-AUTO_START_WINDOW = timedelta(days=7)
+AUTO_START_WINDOW = timedelta(days=14)
 
 
 def start_waiting(db: Session) -> int:

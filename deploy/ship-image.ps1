@@ -12,9 +12,24 @@ param(
 $ErrorActionPreference = "Stop"
 $tar = Join-Path $env:TEMP "leadnest-app.tar"
 
+# Antivirus HTTPS scanning (AVG, Avast, ...) breaks downloads inside the build. Its root certificate is
+# exported from Windows and given to the build only (BuildKit secret); it is never stored in the image.
+$caFile = Join-Path $env:TEMP "leadnest-build-ca.pem"
+$scanCerts = Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root |
+    Where-Object { $_.Subject -match "AVG|Avast|Kaspersky|ESET|Bitdefender|Zscaler|Fortinet" } | Sort-Object Thumbprint -Unique
+$secret = @()
+if ($scanCerts) {
+    ($scanCerts | ForEach-Object { "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($_.RawData, "InsertLineBreaks") + "`n-----END CERTIFICATE-----" }) -join "`n" |
+        Set-Content -Path $caFile -Encoding ascii
+    $secret = @("--secret", "id=extra_ca,src=$caFile")
+    Write-Host "==> Using this PC's HTTPS-scanning certificate for the build only"
+}
+
 Write-Host "==> Building image leadnest-app:latest (linux/amd64)"
-docker build --platform linux/amd64 -t leadnest-app:latest .
-if ($LASTEXITCODE -ne 0) { throw "docker build failed" }
+docker build --platform linux/amd64 @secret -t leadnest-app:latest .
+$buildExit = $LASTEXITCODE
+if (Test-Path $caFile) { Remove-Item $caFile }
+if ($buildExit -ne 0) { throw "docker build failed" }
 
 Write-Host "==> Saving image to $tar"
 docker save leadnest-app:latest -o $tar

@@ -7,10 +7,10 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import { Avatar, Card, Empty, ErrorBox, PageHeader, Skeleton, StatCard, Tabs } from "../components/ui";
 import { api } from "../lib/api";
 import { isManager, useAuth } from "../lib/auth";
-import { ACTION_LABEL, STATUS_LABEL, timeAgo } from "../lib/format";
+import { ACTION_LABEL, PRIORITY_LABEL, STATUS_LABEL, timeAgo } from "../lib/format";
 
 const PIPE_COLOR: Record<string, string> = {
-  new: "bg-blue-500", contacted: "bg-slate-400", qualified: "bg-emerald-500", site_visit: "bg-violet-500",
+  new: "bg-blue-500", contacted: "bg-slate-400", follow_up: "bg-sky-500", qualified: "bg-emerald-500", site_visit: "bg-violet-500",
   negotiation: "bg-amber-500", won: "bg-green-600", lost: "bg-red-400", nurture: "bg-orange-400",
 };
 
@@ -129,7 +129,7 @@ export default function Dashboard() {
                       <Link key={k} to={`/leads?priority=${k}`} className={clsx("flex-1 rounded-lg px-3 py-2 text-center transition-colors",
                         k === "hot" ? "bg-red-50 hover:bg-red-100" : k === "warm" ? "bg-amber-50 hover:bg-amber-100" : "bg-blue-50 hover:bg-blue-100")}>
                         <div className={clsx("kpi text-lg font-semibold", k === "hot" ? "text-red-700" : k === "warm" ? "text-amber-800" : "text-blue-700")}>{data.priority[k]}</div>
-                        <div className="text-2xs font-medium capitalize text-ink-3">{k}</div>
+                        <div className="text-2xs font-medium text-ink-3">{PRIORITY_LABEL[k]}</div>
                       </Link>
                     ))}
                   </div>

@@ -33,12 +33,13 @@ router = APIRouter(prefix="/api/v1/leads", tags=["leads"])
 
 # Allowed status transitions (PRD 14.4). "lost" is allowed from any open status.
 TRANSITIONS: dict[str, set[str]] = {
-    "new": {"contacted", "qualified", "nurture", "lost"},
-    "contacted": {"qualified", "nurture", "lost"},
-    "qualified": {"site_visit", "nurture", "lost", "contacted"},
-    "site_visit": {"negotiation", "nurture", "lost"},
-    "negotiation": {"won", "lost", "nurture"},
-    "nurture": {"contacted", "qualified", "lost"},
+    "new": {"contacted", "follow_up", "qualified", "nurture", "lost"},
+    "contacted": {"follow_up", "qualified", "nurture", "lost"},
+    "follow_up": {"contacted", "qualified", "site_visit", "negotiation", "nurture", "lost"},
+    "qualified": {"follow_up", "site_visit", "nurture", "lost", "contacted"},
+    "site_visit": {"follow_up", "negotiation", "nurture", "lost"},
+    "negotiation": {"follow_up", "won", "lost", "nurture"},
+    "nurture": {"contacted", "follow_up", "qualified", "lost"},
     "won": set(),
     "lost": {"nurture"},
 }
@@ -354,6 +355,8 @@ def start_whatsapp(lead_id: uuid.UUID, db: Session = Depends(get_db), user: User
     if not queued:
         msg = {
             "no_consent": "No WhatsApp consent is recorded for this lead.",
+            "awaiting_template": "Your welcome template is still waiting for Meta's approval. This lead gets it "
+                                 "automatically as soon as it is approved.",
             "opted_out": "This customer opted out.",
             "already_started": "The WhatsApp conversation has already started.",
             "form_unmapped": "Map this lead's form to a property and question flow first (Forms & Flows).",

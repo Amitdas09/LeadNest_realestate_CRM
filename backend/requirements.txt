@@ -11,3 +11,4 @@ bcrypt>=4.1,<6
 google-auth>=2.30,<3
 requests>=2.32,<3
 phonenumbers>=8.13,<10
+python-multipart>=0.0.9,<1

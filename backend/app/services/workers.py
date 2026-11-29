@@ -21,6 +21,7 @@ from app.core.db import SessionLocal, engine
 from app.models import AppState, Conversation, ImportBatch, Lead, Message
 from app.services import importer, sheets, signals, whatsapp
 from app.services.conversations import send_block_reason
+from app.services.reminders import reminders_tick
 
 log = logging.getLogger(__name__)
 SHEET_LOCK_ID = 7_001_001
@@ -159,6 +160,12 @@ class Workers:
                     run_sheet_sync("sheet_trigger" if triggered else "poller")
                 except Exception:
                     log.exception("Sheet sync failed")
+            try:
+                with SessionLocal() as db:
+                    if reminders_tick(db):
+                        signals.kick_outbox()
+            except Exception:
+                log.exception("Reminder check failed")
             self._stop.wait(MIN_SYNC_GAP_SECONDS)
             triggered = signals.sync_event.wait(settings.sheet_poll_seconds)
             signals.sync_event.clear()

@@ -29,15 +29,23 @@ from app.models import (
     User,
 )
 from app.services import audit, whatsapp
+from app.services.notify import notify_sales
 from app.services.phones import phone_hash
 
 WINDOW = timedelta(hours=24)
 STOP_WORDS = {"stop", "unsubscribe", "optout", "opt out", "stopmessages", "stop messages", "cancel"}
 HUMAN_PATTERNS = re.compile(
-    r"\b(agent|human|real person|talk to (someone|a person|you)|speak to|call me|executive|customer care)\b", re.I
+    r"\b(agent|human|real person|talk to (someone|a person|you)|speak to|call me|executive|customer care|"
+    r"arrange a call|schedule a call|book a (site )?visit)\b", re.I
 )
+# Shown as the last choice on questions with "team_option": true; picking it hands the chat to sales.
+TEAM_OPTION = {"id": "__team__", "title": "Speak to our team", "value": "speak_to_team",
+               "description": "Talk to our sales team directly"}
+NOT_INTERESTED = re.compile(
+    r"\b(not interested|no longer interested|not looking( anymore)?|don'?t (contact|message|call) me|"
+    r"do not (contact|message|call) me|no thanks?,? not interested)\b", re.I)
 MAX_ATTEMPTS = 2
-OPEN_STATUSES = ("new", "contacted", "qualified", "site_visit", "negotiation", "nurture")
+OPEN_STATUSES = ("new", "contacted", "follow_up", "qualified", "site_visit", "negotiation", "nurture")
 
 
 def now() -> datetime:
@@ -95,6 +103,8 @@ def property_details(lead: Lead) -> str:
         lines.append(f"💰 From {_inr(p.price_min)}")
     if p.possession:
         lines.append(f"🏗️ {p.possession}")
+    if p.availability:
+        lines.append(f"✅ {p.availability}")
     return "\n".join(lines)
 
 
@@ -156,10 +166,25 @@ def enqueue(
         payload={"request": request, **(extra or {})},
         idempotency_key=idempotency_key,
         status="queued",
+        created_at=_next_stamp(),
     )
     db.add(m)
     touch(conv, lead, body)
     return m
+
+
+_last_stamp: list[datetime] = [datetime.min.replace(tzinfo=UTC)]
+
+
+def _next_stamp() -> datetime:
+    """A strictly increasing timestamp, so messages queued together go out (and show) in order.
+
+    The database default is the transaction's start time, which is the same for every message
+    queued in one go (e.g. a reply followed by the next question).
+    """
+    t = max(now(), _last_stamp[0] + timedelta(microseconds=1))
+    _last_stamp[0] = t
+    return t
 
 
 def send_bot_text(db: Session, conv: Conversation, lead: Lead, text: str, extra: dict | None = None) -> None:
@@ -251,26 +276,63 @@ def start_conversation(db: Session, lead: Lead, actor: User | None = None) -> tu
         audit.record(db, action="conversation.started", entity_type="lead", entity_id=lead.id,
                      actor=actor, system=actor is None, details={"direct": True})
         return True, "queued"
-    s = get_settings()
-    params = []
-    if s.whatsapp_opening_template != "hello_world":
-        params = [_first_name(lead), property_name(lead)]
+    tpl = opening_template()
+    if tpl is None:
+        # Only the generic template is approved and it is switched off: wait for approval.
+        return False, "awaiting_template"
+    name, lang, tpl_body, n_params = tpl
+    params = opening_params(lead)[:n_params]
+    body = whatsapp.render_template_body(tpl_body, params) if tpl_body else f"Opening template · {name}"
     m = enqueue(
         db, conv, lead,
         sender_type="template", kind="template",
-        body=f"Opening template · {s.whatsapp_opening_template}",
-        request=whatsapp.template_payload(lead.phone_e164, s.whatsapp_opening_template,
-                                          s.whatsapp_opening_template_lang, params),
+        body=body,
+        request=whatsapp.template_payload(lead.phone_e164, name, lang, params),
         idempotency_key=f"opening:{lead.id}",
         user=actor,
-        extra={"opening": True},
+        extra={"opening": True, "template": name},
     )
     if m is None:
         return False, "already_started"
     conv.state = "template_sent"
     audit.record(db, action="conversation.started", entity_type="lead", entity_id=lead.id,
-                 actor=actor, system=actor is None, details={"template": s.whatsapp_opening_template})
+                 actor=actor, system=actor is None, details={"template": name})
     return True, "queued"
+
+
+def opening_template() -> tuple[str, str, str, int] | None:
+    """(name, language, body, number of variables) of the best APPROVED opening template.
+
+    Preference order comes from WHATSAPP_OPENING_TEMPLATES; if none is approved yet the
+    fallback (hello_world) is used, so LeadNest switches by itself once Meta approves one.
+    Returns None when the fallback is switched off (WHATSAPP_ALLOW_GENERIC_OPENING=false).
+    """
+    s = get_settings()
+    try:
+        approved = {(t["name"], t["language"]): t for t in whatsapp.approved_templates()}
+    except whatsapp.WhatsAppError:
+        approved = {}
+    for item in (x.strip() for x in s.whatsapp_opening_templates.split(",")):
+        name, _, lang = item.partition(":")
+        t = approved.get((name, lang or "en"))
+        if t is not None:
+            return t["name"], t["language"], t["body"], t["params"]
+    if not s.whatsapp_allow_generic_opening:
+        return None
+    fb = approved.get((s.whatsapp_opening_template, s.whatsapp_opening_template_lang))
+    return (s.whatsapp_opening_template, s.whatsapp_opening_template_lang,
+            fb["body"] if fb else "", fb["params"] if fb else 0)
+
+
+def opening_params(lead: Lead) -> list[str]:
+    """Template variables in order: name, property, looking for, budget, preferred location.
+
+    WhatsApp rejects empty or multi-line variables, so blanks become "Not specified".
+    """
+    def clean(v: str) -> str:
+        return re.sub(r"\s+", " ", v or "").strip()[:200] or "Not specified"
+    return [clean(_first_name(lead)), clean(property_name(lead)), clean(lead.interest or sheet_value(lead, "interest")),
+            clean(lead.budget_text or sheet_value(lead, "budget")), clean(sheet_value(lead, "preferred_location"))]
 
 
 # ---------------------------------------------------------------- questions
@@ -280,22 +342,105 @@ def _questions(conv: Conversation) -> list[dict[str, Any]]:
     return list(conv.flow.questions) if conv.flow else []
 
 
+def send_options(q: dict[str, Any]) -> list[dict[str, Any]]:
+    """The choices shown for a question (plus "Speak to our team" when the question asks for it)."""
+    return list(q.get("options") or []) + ([TEAM_OPTION] if q.get("team_option") else [])
+
+
+def _form_answer(lead: Lead, q: dict[str, Any]) -> dict[str, Any] | None:
+    """The option the lead form already answered for this question (question "form_field"), if any."""
+    field_name = q.get("form_field")
+    if not field_name or not q.get("options"):
+        return None
+    own = {"interest": lead.interest, "budget": lead.budget_text, "timeline": lead.timeline_text}.get(field_name)
+    value = own or sheet_value(lead, field_name)
+    return match_option(q, None, value) if value else None
+
+
+def skip_answered(db: Session, conv: Conversation, lead: Lead, qs: list[dict[str, Any]]) -> bool:
+    """Skip questions the lead form already answered (saved as source "form").
+
+    Returns False when that finished the flow (nothing left to ask).
+    """
+    while conv.question_index < len(qs):
+        q = qs[conv.question_index]
+        option = _form_answer(lead, q)
+        if option is None:
+            return True
+        save_requirement(db, lead, q, option, "(answered in the lead form)", source="form")
+        nxt = next_index(qs, conv.question_index, option)
+        if nxt in (END, HANDOFF) or nxt >= len(qs):
+            conv.question_index = len(qs)
+            complete(db, conv, lead)
+            return False
+        conv.question_index = nxt
+    return True
+
+
 def ask_current(db: Session, conv: Conversation, lead: Lead, prefix: str = "",
                 extra: dict[str, Any] | None = None, idempotency_key: str | None = None) -> None:
     qs = _questions(conv)
-    if conv.question_index >= len(qs):
+    if not skip_answered(db, conv, lead, qs) or conv.question_index >= len(qs):
         return
     q = qs[conv.question_index]
     body = f"{prefix}{q['prompt']}"
+    options = send_options(q)
+    # More than 3 choices: one list ("View all options") by default; button groups only when asked.
+    groups = whatsapp.button_groups(options) if q.get("as_buttons") else None
+    if groups:
+        # More than 3 choices: tap buttons in groups of 3 (question first, then "More options").
+        for n, chunk in enumerate(groups):
+            text = body if n == 0 else "More options 👇"
+            enqueue(db, conv, lead, sender_type="bot", kind="buttons", body=text,
+                    request=whatsapp.question_payload(lead.phone_e164, text, chunk),
+                    idempotency_key=idempotency_key if n == 0 else None,
+                    extra={"question_key": q["key"], "options": [o["title"] for o in chunk],
+                           **((extra or {}) if n == 0 else {})})
+        return
+    request = whatsapp.question_payload(lead.phone_e164, body, options, section_title=q.get("label", ""))
+    kind = "text" if request["type"] == "text" else ("buttons" if request["interactive"]["type"] == "button" else "list")
     enqueue(
         db, conv, lead,
         sender_type="bot",
-        kind="buttons" if len(q["options"]) <= whatsapp.MAX_BUTTONS else "list",
+        kind=kind,
         body=body,
-        request=whatsapp.question_payload(lead.phone_e164, body, q["options"]),
+        request=request,
         idempotency_key=idempotency_key,
-        extra={"question_key": q["key"], "options": [o["title"] for o in q["options"]], **(extra or {})},
+        extra={"question_key": q["key"], "options": [o["title"] for o in options], **(extra or {})},
     )
+
+
+_AMOUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(cr|crore|crores|l|lac|lacs|lakh|lakhs|k|thousand)?\b", re.I)
+
+
+def parse_inr(text: str) -> int | None:
+    """Rupee amount from a typed budget: "2.5 cr" -> 25000000, "80 lakh" -> 8000000. None if unclear.
+
+    Ranges ("3-4 crore") use the upper figure, so a customer is never wrongly marked as below budget.
+    """
+    found = []
+    unit_seen = None
+    for num, unit in reversed(_AMOUNT.findall(text.replace(",", ""))):
+        unit = (unit or unit_seen or "").lower()
+        unit_seen = unit or unit_seen
+        mult = 10_000_000 if unit.startswith("cr") else 100_000 if unit in ("l", "lac", "lacs", "lakh", "lakhs") \
+            else 1_000 if unit in ("k", "thousand") else (1 if float(num) >= 100_000 else None)
+        if mult:
+            found.append(int(float(num) * mult))
+    return max(found) if found else None
+
+
+def not_interested(db: Session, conv: Conversation, lead: Lead) -> None:
+    """The customer clearly said they are not interested: stop the automation, mark the lead lost."""
+    old = lead.status
+    lead.status, lead.status_reason = "lost", "Customer said they are not interested (WhatsApp)"
+    conv.state = "closed"
+    db.execute(update(Message).where(Message.conversation_id == conv.id, Message.status == "queued")
+               .values(status="blocked", error_code="not_interested", error_message="Customer is not interested"))
+    send_bot_text(db, conv, lead, "Thank you for letting us know. We won't message you about this again. "
+                                  "If you change your mind, just reply here anytime. 🙏")
+    audit.record(db, action="lead.status_change", entity_type="lead", entity_id=lead.id, system=True,
+                 details={"from": old, "to": "lost", "reason": "not_interested"})
 
 
 def match_option(q: dict[str, Any], reply_id: str | None, text: str) -> dict[str, Any] | None:
@@ -340,10 +485,13 @@ def _answers(lead: Lead) -> dict[str, str]:
 def compute_priority(flow: QuestionFlow, answers: dict[str, str], price_min: int | None) -> str:
     rules = flow.rules or {}
     hot, warm = rules.get("hot", {}), rules.get("warm", {})
-    t, n = answers.get("timeline"), answers.get("next_step")
-    if t in hot.get("timeline_in", []) and n in hot.get("next_step_in", []):
+    t, n, b = answers.get("timeline"), answers.get("next_step"), answers.get("budget")
+    # HOT: timeline AND next step match (AND budget, when the flow lists matching budgets).
+    # WARM: timeline matches, OR (when listed) the next step or the budget matches.
+    if t in hot.get("timeline_in", []) and n in hot.get("next_step_in", []) \
+            and ("budget_in" not in hot or b in hot["budget_in"]):
         p = "hot"
-    elif t in warm.get("timeline_in", []):
+    elif t in warm.get("timeline_in", []) or n in warm.get("next_step_in", []) or b in warm.get("budget_in", []):
         p = "warm"
     else:
         p = "cold"
@@ -378,7 +526,7 @@ def _follow_up(db: Session, lead: Lead, due_in: timedelta, note: str) -> None:
     db.add(FollowUp(lead_id=lead.id, assigned_to=lead.owner_id, due_at=now() + due_in, note=note))
 
 
-def complete(db: Session, conv: Conversation, lead: Lead, closing: bool = True) -> None:
+def complete(db: Session, conv: Conversation, lead: Lead, closing: bool = True, notify: bool = True) -> None:
     conv.state = "completed"
     db.flush()
     answers = _answers(lead)
@@ -391,11 +539,13 @@ def complete(db: Session, conv: Conversation, lead: Lead, closing: bool = True) 
                      details={"from": old, "to": "qualified"})
     assign_owner_if_none(db, lead)
     due = {"hot": timedelta(minutes=15), "warm": timedelta(days=1), "cold": timedelta(days=3)}[priority]
-    step = {"site_visit": "Book site visit", "call": "Call customer", "details": "Send project details"}.get(
-        answers.get("next_step", ""), "Contact customer")
-    extra = [r.display for r in lead.requirements if r.field_key in ("visit_day", "call_time")]
+    step = {"site_visit": "Book site visit", "call": "Call customer", "details": "Send project details",
+            "brochure": "Follow up after the brochure"}.get(answers.get("next_step", ""), "Contact customer")
+    extra = [r.display for r in lead.requirements if r.field_key in ("visit_day", "visit_time", "call_time")]
     _follow_up(db, lead, due, f"{step}{' · ' + ', '.join(extra) if extra else ''} "
                               f"({priority.upper()} lead, qualified on WhatsApp)")
+    if notify and (priority == "hot" or answers.get("next_step") in ("site_visit", "call")):
+        notify_sales(db, lead, f"{priority.upper()} lead · {step}{' · ' + ', '.join(extra) if extra else ''}")
     if closing and conv.flow and conv.flow.closing_message:
         send_bot_text(db, conv, lead, _fmt(conv.flow.closing_message, lead))
     audit.record(db, action="lead.qualified", entity_type="lead", entity_id=lead.id, system=True,
@@ -411,6 +561,7 @@ def handoff(db: Session, conv: Conversation, lead: Lead, reason: str, ack: str |
     _follow_up(db, lead, timedelta(minutes=15), f"Customer needs a person: {reason.replace('_', ' ')}")
     audit.record(db, action="conversation.handoff", entity_type="lead", entity_id=lead.id, system=True,
                  details={"reason": reason})
+    notify_sales(db, lead, f"Customer wants to talk to the team ({reason.replace('_', ' ')})")
 
 
 STOP_CONFIRMATION = ("Okay, we've stopped this chat. You won't get more messages about this enquiry. "
@@ -459,6 +610,14 @@ def handle_inbound(db: Session, conv: Conversation, lead: Lead, text: str, reply
             conv.state = "closed"
             send_bot_text(db, conv, lead, "No problem! We'll be here whenever you're ready. 🙂")
             return
+        if NOT_INTERESTED.search(text):
+            not_interested(db, conv, lead)
+            return
+        if HUMAN_PATTERNS.search(text) or _norm(text) == _norm(TEAM_OPTION["title"]):
+            # e.g. the welcome template's "Speak to our team" button
+            handoff(db, conv, lead, "asked_for_sales_team",
+                    ack="Sure! Our sales team will get in touch with you shortly. 🙏")
+            return
         conv.state = "asking"
         conv.question_index = 0
         conv.attempts = 0
@@ -474,10 +633,20 @@ def handle_inbound(db: Session, conv: Conversation, lead: Lead, text: str, reply
 
     q = qs[conv.question_index]
     option = match_option(q, reply_id, text)
+    if option is None and q.get("team_option") and (
+            reply_id == TEAM_OPTION["id"] or _norm(text) == _norm(TEAM_OPTION["title"])):
+        handoff(db, conv, lead, "asked_for_sales_team",
+                ack="Sure! Our sales team will get in touch with you shortly. 🙏")
+        return
+    if option is None and NOT_INTERESTED.search(text):
+        not_interested(db, conv, lead)
+        return
     if option is None and HUMAN_PATTERNS.search(text):
         handoff(db, conv, lead, "customer_requested_human",
                 ack="Sure! A property advisor will get in touch with you shortly. 🙏")
         return
+    if option is None and q.get("allow_text") and text.strip() and not reply_id:
+        option = typed_answer(lead, q, text)
     if option is None:
         conv.attempts += 1
         if conv.attempts >= MAX_ATTEMPTS:
@@ -490,6 +659,23 @@ def handle_inbound(db: Session, conv: Conversation, lead: Lead, text: str, reply
     save_requirement(db, lead, q, option, text)
     conv.attempts = 0
     advance(db, conv, lead, qs, option)
+
+
+def typed_answer(lead: Lead, q: dict[str, Any], text: str) -> dict[str, Any]:
+    """Turn a typed reply into an answer for a question that allows typing ("allow_text").
+
+    The customer's own words are saved. On a budget question ("budget_check"), an amount below the
+    property's starting price goes to the "low_budget_next" question instead of disqualifying the lead.
+    """
+    words = re.sub(r"\s+", " ", text).strip()
+    answer = {"id": "__typed__", "title": words[:200], "value": "other", "next": q.get("text_next")}
+    if q.get("budget_check") and q.get("low_budget_next") and lead.prop and lead.prop.price_min:
+        amount = parse_inr(words)
+        if amount is not None:
+            answer["value"] = f"typed_{amount}"
+            if amount < lead.prop.price_min:
+                answer["next"] = q["low_budget_next"]
+    return answer
 
 
 END, HANDOFF = "__end__", "__handoff__"
@@ -512,13 +698,33 @@ def next_index(qs: list[dict[str, Any]], current: int, option: dict[str, Any]) -
     return current + 1
 
 
+def send_brochure(db: Session, conv: Conversation, lead: Lead) -> bool:
+    """Send the property's brochure as a WhatsApp document (falls back to the card + link)."""
+    p = lead.prop
+    url = (p.brochure_url or "").strip() if p else ""
+    if url.lower().startswith("https://"):
+        name = re.sub(r"[^A-Za-z0-9]+", "-", p.name).strip("-") or "Brochure"  # type: ignore[union-attr]
+        caption = f"📄 {p.name} brochure"  # type: ignore[union-attr]
+        enqueue(db, conv, lead, sender_type="bot", kind="document", body=caption,
+                request=whatsapp.document_payload(lead.phone_e164, url, f"{name}-brochure.pdf", caption),
+                extra={"brochure": True})
+        return True
+    card = property_details(lead)
+    if card:
+        send_bot_text(db, conv, lead, f"Here are the details of *{property_name(lead)}*:\n{card}"
+                                      f"\n\nOur team will share the full brochure with you shortly.")
+    return False
+
+
 def advance(db: Session, conv: Conversation, lead: Lead, qs: list[dict[str, Any]], option: dict[str, Any]) -> None:
     if option.get("reply"):
         send_bot_text(db, conv, lead, _fmt(option["reply"], lead))
+    if option.get("send_brochure"):
+        send_brochure(db, conv, lead)
     nxt = next_index(qs, conv.question_index, option)
     if nxt == HANDOFF:
         conv.question_index = len(qs)
-        complete(db, conv, lead, closing=False)
+        complete(db, conv, lead, closing=False, notify=False)  # the hand-off below sends the one alert
         handoff(db, conv, lead, f"chose_{option['id']}",
                 ack=None if option.get("reply") else "Sure! A property advisor will get in touch with you shortly. 🙏")
         return
@@ -614,6 +820,65 @@ def agent_send(db: Session, conv: Conversation, lead: Lead, user: User, text: st
         lead.status = "contacted"
     audit.record(db, action="message.agent_send", entity_type="lead", entity_id=lead.id, actor=user)
     return m
+
+
+def check_can_send_media(db: Session, conv: Conversation, lead: Lead) -> None:
+    """Files and voice notes: only after takeover, never after an opt-out, only inside the 24-hour window."""
+    if conv.mode != "human":
+        raise ApiError(409, "bot_mode", "Take over the conversation before sending files.")
+    if lead.consent_status == "opted_out" or is_suppressed(db, lead.phone_e164):
+        raise ApiError(409, "opted_out", "This customer opted out. Messages cannot be sent.")
+    if not window_open(conv):
+        raise ApiError(409, "window_closed",
+                       "Files and voice notes can only be sent within 24 hours of the customer's last message. "
+                       "Send a template first; you can share files once they reply.")
+
+
+def agent_send_media(db: Session, conv: Conversation, lead: Lead, user: User, *, kind: str, media_id: str,
+                     caption: str, media: dict[str, Any]) -> Message:
+    """Queue an already-uploaded file (image / video / audio / document / voice note)."""
+    check_can_send_media(db, conv, lead)
+    wa_kind = "audio" if kind == "voice" else kind
+    request = whatsapp.media_payload(lead.phone_e164, wa_kind, media_id, caption, media.get("name", ""),
+                                     voice=kind == "voice")
+    label = {"voice": "🎤 Voice note", "audio": "🎵 Audio", "video": "🎬 Video", "image": "📷 Photo"}.get(
+        kind, f"📄 {media.get('name', 'Document')}")
+    m = enqueue(db, conv, lead, sender_type="agent", kind=kind, body=caption or label, request=request,
+                user=user, extra={"media": media})
+    if m is None:
+        raise ApiError(409, "duplicate", "This file was already sent.")
+    if lead.status == "new":
+        lead.status = "contacted"
+    audit.record(db, action="message.agent_media", entity_type="lead", entity_id=lead.id, actor=user,
+                 details={"kind": kind, "size": media.get("size")})
+    return m
+
+
+def resend_voice_as_mp3(db: Session, msg: Message) -> bool:
+    """WhatsApp rejected a voice note (Ogg): convert it to MP3 and queue it again, once.
+
+    Returns True when the message was re-queued (the caller should wake the outbox).
+    """
+    from app.services import media as media_files     # local import: media imports nothing from here
+
+    info = (msg.payload or {}).get("media") or {}
+    if msg.kind != "voice" or info.get("mp3_retry") or not info.get("file"):
+        return False
+    try:
+        mp3 = media_files.to_mp3(info["file"])
+        media_id = whatsapp.upload_media(str(media_files.media_dir() / mp3), "audio/mpeg", "voice-note.mp3")
+    except (ApiError, whatsapp.WhatsAppError):
+        return False
+    lead = db.get(Lead, db.get(Conversation, msg.conversation_id).lead_id)
+    payload = dict(msg.payload)
+    payload["request"] = whatsapp.media_payload(lead.phone_e164, "audio", media_id)
+    payload["media"] = {**info, "file": mp3, "mime": "audio/mpeg", "name": "voice-note.mp3", "wa_id": media_id,
+                        "size": (media_files.media_dir() / mp3).stat().st_size, "mp3_retry": True}
+    msg.payload = payload
+    msg.status, msg.provider_message_id = "queued", None
+    msg.error_code = msg.error_message = None
+    msg.next_attempt_at = None
+    return True
 
 
 def agent_send_template(db: Session, conv: Conversation, lead: Lead, user: User, template: dict[str, Any],

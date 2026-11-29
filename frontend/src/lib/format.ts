@@ -38,9 +38,12 @@ export function inr(v?: number | null): string {
 }
 
 export const STATUS_LABEL: Record<string, string> = {
-  new: "New", contacted: "Contacted", qualified: "Qualified", site_visit: "Site Visit",
-  negotiation: "Negotiation", won: "Won", lost: "Lost", nurture: "Nurture",
+  new: "New", contacted: "Contacted", follow_up: "Follow-up", qualified: "Qualified", site_visit: "Site Visit",
+  negotiation: "Negotiation", won: "Closed (won)", lost: "Lost", nurture: "Nurture",
 };
+
+/** Lead temperature. "cold" is shown as Nurture: still worth following up, never treated as lost. */
+export const PRIORITY_LABEL: Record<string, string> = { hot: "Hot", warm: "Warm", cold: "Nurture" };
 
 export const ACTION_LABEL: Record<string, string> = {
   "lead.created": "Lead created",

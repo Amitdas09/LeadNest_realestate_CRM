@@ -98,6 +98,8 @@ def message_out(m: Message, users: dict) -> dict[str, Any]:
         "body": m.body,
         "options": m.payload.get("options", []),
         "via_template": bool(m.payload.get("via_template")),
+        "media": ({k: m.payload["media"].get(k) for k in ("name", "mime", "size", "voice")}
+                  if m.payload.get("media") else None),
         "status": m.status,
         "error_code": m.error_code,
         "error_message": m.error_message,

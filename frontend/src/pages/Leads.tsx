@@ -83,7 +83,7 @@ export default function Leads() {
           <div className={clsx("w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center", showFilters ? "grid" : "hidden")}>
             {select("property_id", "Property", (opts.data?.properties || []).map((p: any) => [p.id, p.name]))}
             {select("status", "Status", Object.entries(STATUS_LABEL))}
-            {select("priority", "Priority", [["hot", "Hot"], ["warm", "Warm"], ["cold", "Cold"]])}
+            {select("priority", "Priority", [["hot", "Hot"], ["warm", "Warm"], ["cold", "Nurture"]])}
             {isManager(user) && select("owner", "Owner", [["unassigned", "Unassigned"], ...(opts.data?.users || []).map((u: any) => [u.id, u.name])])}
             {select("mode", "Chat", [["bot", "Bot"], ["human", "Human"], ["handoff", "Needs person"], ["blocked", "No consent"]])}
           </div>

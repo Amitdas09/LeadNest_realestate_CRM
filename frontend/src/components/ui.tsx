@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { AlertCircle, Inbox, Loader2, X } from "lucide-react";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from "react";
-import { STATUS_LABEL } from "../lib/format";
+import { PRIORITY_LABEL, STATUS_LABEL } from "../lib/format";
 
 // ------------------------------------------------------------------ buttons
 
@@ -125,6 +125,7 @@ export function Tabs<T extends string>({ value, onChange, items, className, size
 const STATUS_STYLE: Record<string, [string, string]> = {
   new: ["bg-blue-50 text-blue-700", "bg-blue-500"],
   contacted: ["bg-slate-100 text-slate-700", "bg-slate-400"],
+  follow_up: ["bg-sky-50 text-sky-700", "bg-sky-500"],
   qualified: ["bg-emerald-50 text-emerald-700", "bg-emerald-500"],
   site_visit: ["bg-violet-50 text-violet-700", "bg-violet-500"],
   negotiation: ["bg-amber-50 text-amber-800", "bg-amber-500"],
@@ -155,7 +156,7 @@ export function PriorityChip({ priority }: { priority?: string | null }) {
     cold: ["bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200", "bg-blue-500"],
   };
   const [cls, dot] = map[priority];
-  return <Chip className={cls} dot={dot}>{priority[0].toUpperCase() + priority.slice(1)}</Chip>;
+  return <Chip className={cls} dot={dot}>{PRIORITY_LABEL[priority] || priority}</Chip>;
 }
 
 export function ModeChip({ mode }: { mode: string }) {

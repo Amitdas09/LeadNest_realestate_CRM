@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { AlertTriangle, ArrowLeft, Bot, Check, CheckCheck, Clock, ExternalLink, FileText, Info, Lock, MessageSquare, Search, SendHorizontal, StickyNote, UserRound, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Bot, Check, CheckCheck, Clock, ExternalLink, FileText, Film, Image as ImageIcon, Info, Lock, MessageSquare, Mic, Music, Paperclip, Search, SendHorizontal, StickyNote, Trash2, UserRound, X, XCircle } from "lucide-react";
 import { FormEvent, Fragment, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Avatar, Button, ConsentChip, Empty, ErrorBox, Loading, ModeChip, PriorityChip, StatusChip, Tabs, useToast } from "../components/ui";
-import { api } from "../lib/api";
+import { MediaView, fmtSize, hasCaption, useRecorder, voiceFileName } from "../components/ChatMedia";
+import { api, upload } from "../lib/api";
 import { clock, dayLabel, timeAgo } from "../lib/format";
 
 type Filter = "all" | "mine" | "unread" | "handoff" | "human";
@@ -80,7 +81,7 @@ function Ticks({ m }: { m: any }) {
   return <Check className="h-3 w-3 text-ink-4" aria-label="Sent" />;
 }
 
-function Bubble({ m }: { m: any }) {
+function Bubble({ m, convId }: { m: any; convId: string }) {
   const out = m.direction === "out";
   const failed = m.status === "failed" || m.status === "blocked";
   const label = m.sender_type === "template" ? "Template" : m.sender_type === "bot" ? "Assistant" : m.sender_type === "agent" ? (m.kind === "template" ? `${m.sender?.name || "Agent"} · template` : m.sender?.name || "Agent") : null;
@@ -91,7 +92,8 @@ function Bubble({ m }: { m: any }) {
         failed && "ring-1 ring-red-300")}>
         {label && <div className={clsx("mb-0.5 flex items-center gap-1 text-2xs font-semibold", m.sender_type === "agent" ? "text-violet-700" : "text-brand-800")}>
           {m.sender_type === "agent" ? <UserRound className="h-3 w-3" /> : <Bot className="h-3 w-3" />}{label}</div>}
-        <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink">{m.body}</div>
+        {m.media && <MediaView convId={convId} m={m} />}
+        {(!m.media || hasCaption(m)) && <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink">{m.body}</div>}
         {m.options?.length > 0 && (
           <div className="mt-2 grid gap-1">
             {m.options.map((o: string) => <span key={o} className="rounded-lg bg-white/80 px-2 py-1 text-center text-xs font-semibold text-wa-green ring-1 ring-black/5">{o}</span>)}
@@ -106,6 +108,22 @@ function Bubble({ m }: { m: any }) {
 
 // Phones: Enter adds a new line and the Send button sends (like WhatsApp); keyboards: Enter sends.
 const touchDevice = () => window.matchMedia("(pointer: coarse)").matches;
+const MAX_FILES = 10;
+const fileKind = (f: File) =>
+  f.type.startsWith("image/") ? "Photo" : f.type.startsWith("video/") ? "Video" : f.type.startsWith("audio/") ? "Audio"
+    : (f.name.split(".").pop() || "file").toUpperCase();
+function FileIcon({ f }: { f: File }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!f.type.startsWith("image/")) return;
+    const u = URL.createObjectURL(f);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [f]);
+  if (url) return <img src={url} alt="" className="h-9 w-9 shrink-0 rounded-md object-cover ring-1 ring-line" />;
+  const Icon = f.type.startsWith("video/") ? Film : f.type.startsWith("audio/") ? Music : FileText;
+  return <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-50 text-ink-3 ring-1 ring-line"><Icon className="h-4 w-4" /></span>;
+}
 
 function Thread({ convId }: { convId: string }) {
   const qc = useQueryClient();
@@ -114,6 +132,12 @@ function Thread({ convId }: { convId: string }) {
   const [text, setText] = useState("");
   const [noteMode, setNoteMode] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false); // phones / tablets: details as a full-screen sheet
+  const [files, setFiles] = useState<File[]>([]);            // attachments waiting to be sent
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const mediaInput = useRef<HTMLInputElement>(null);
+  const [attachMenu, setAttachMenu] = useState(false);
+  const recorder = useRecorder();
   const bottom = useRef<HTMLDivElement>(null);
   const q = useQuery({ queryKey: ["thread", convId], queryFn: () => api(`/api/v1/conversations/${convId}/messages`), refetchInterval: 2500 });
   const lead = useQuery({ queryKey: ["lead", q.data?.lead?.id], queryFn: () => api(`/api/v1/leads/${q.data.lead.id}`), enabled: !!q.data?.lead?.id, refetchInterval: 5000 });
@@ -136,6 +160,62 @@ function Thread({ convId }: { convId: string }) {
     onError: onErr,
   });
 
+  const sendFile = useMutation({
+    mutationFn: ({ blob, name, voice }: { blob: Blob; name: string; voice: boolean }) => {
+      const f = new FormData();
+      f.append("file", blob, name);
+      if (voice) f.append("voice", "true");
+      else if (text.trim()) f.append("caption", text.trim());
+      return upload(`/api/v1/conversations/${convId}/media`, f);
+    },
+    onSuccess: () => { refresh(); toast("Voice note sent"); },
+    onError: onErr,
+  });
+  const addFiles = (list: FileList | File[] | null) => {
+    const picked = Array.from(list || []).filter((f) => f.size > 0);
+    if (!picked.length) return;
+    setFiles((cur) => {
+      const next = [...cur, ...picked].slice(0, MAX_FILES);
+      if (cur.length + picked.length > MAX_FILES) toast(`Up to ${MAX_FILES} files at a time`, "error");
+      return next;
+    });
+  };
+  // WhatsApp takes one file per message: send them one after another, in order. The typed text goes
+  // as the caption of the first photo / video / document (audio can't carry a caption).
+  const sendFiles = async () => {
+    if (progress) return;
+    let caption = text.trim();
+    const queue = [...files];
+    setProgress({ done: 0, total: queue.length });
+    for (let i = 0; i < queue.length; i++) {
+      const f = new FormData();
+      f.append("file", queue[i], queue[i].name);
+      if (caption && !queue[i].type.startsWith("audio/")) { f.append("caption", caption); }
+      try {
+        await upload(`/api/v1/conversations/${convId}/media`, f);
+        if (f.has("caption")) { caption = ""; setText(""); }
+        setFiles((cur) => cur.filter((x) => x !== queue[i]));
+        setProgress({ done: i + 1, total: queue.length });
+      } catch (e: any) {
+        setProgress(null);
+        refresh();
+        toast(`${queue[i].name}: ${e.message}${queue.length - i > 1 ? " · the remaining files were not sent" : ""}`, "error");
+        return;
+      }
+    }
+    if (caption && !noteMode) { setText(""); try { await api(`/api/v1/conversations/${convId}/messages`, { body: { text: caption, idempotency_key: crypto.randomUUID() } }); } catch (e: any) { toast(e.message, "error"); } }
+    setProgress(null);
+    refresh();
+    toast(queue.length > 1 ? `${queue.length} files sent` : "File sent");
+  };
+  const startVoice = async () => {
+    try { await recorder.start(); } catch { toast("Allow microphone access in your browser to record a voice note.", "error"); }
+  };
+  const sendVoice = async () => {
+    const b = await recorder.stop();
+    if (b) sendFile.mutate({ blob: b, name: voiceFileName(b), voice: true });
+  };
+
   if (q.isLoading) return <div className="flex-1 bg-canvas"><Loading /></div>;
   if (q.error) return <div className="flex-1 p-6"><ErrorBox error={q.error} /></div>;
   const { conversation: c, lead: l, messages } = q.data;
@@ -144,7 +224,13 @@ function Thread({ convId }: { convId: string }) {
   const notes = (lead.data?.notes || []).map((n: any) => ({ ...n, _note: true }));
   const items = [...messages, ...notes].sort((a: any, b: any) => a.created_at.localeCompare(b.created_at));
   const windowLeft = c.window_expires_at ? Math.max(0, new Date(c.window_expires_at).getTime() - Date.now()) : 0;
-  const submit = (e?: FormEvent) => { e?.preventDefault(); if (text.trim() && !send.isPending) send.mutate(); };
+  const submit = (e?: FormEvent) => {
+    e?.preventDefault();
+    if (files.length && !noteMode) { sendFiles(); return; }
+    if (text.trim() && !send.isPending) send.mutate();
+  };
+  // Files and voice notes: after takeover, inside WhatsApp's 24-hour reply window.
+  const canAttach = !noteMode && human && c.window_open;
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey && !touchDevice()) { e.preventDefault(); submit(); } };
 
   return (
@@ -204,7 +290,7 @@ function Thread({ convId }: { convId: string }) {
                     <StickyNote className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <div><span className="font-semibold">{m.author?.name}</span> <span className="text-xs text-amber-700">· internal note · {clock(m.created_at)}</span><div className="whitespace-pre-wrap">{m.body}</div></div>
                   </div>
-                ) : <Bubble m={m} />}
+                ) : <Bubble m={m} convId={convId} />}
               </Fragment>
             );
           })}
@@ -231,17 +317,76 @@ function Thread({ convId }: { convId: string }) {
                     : <span className="flex items-center gap-1.5 text-amber-700"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" />No reply in 24h · your message is delivered through the approved “agent_message” template</span>}
                 <span className="hidden shrink-0 text-ink-4 lg:inline">Enter to send · Shift+Enter for a new line</span>
               </div>
-              <div className={clsx("flex items-end gap-2 rounded-xl border p-1.5 transition-colors focus-within:ring-2", noteMode ? "border-amber-300 bg-amber-50/50 focus-within:ring-amber-300/40" : "border-line-strong focus-within:border-brand-600 focus-within:ring-brand-600/20")}>
-                <textarea aria-label={noteMode ? "Internal note" : "Message"} rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} autoFocus={!touchDevice()}
+              {files.length > 0 && canAttach && (
+                <div className="mb-2 rounded-xl border border-line bg-slate-50 p-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-2xs text-ink-3">
+                    <span>{progress ? `Sending ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…` : `${files.length} file${files.length > 1 ? "s" : ""} · ${fmtSize(files.reduce((n, f) => n + f.size, 0))} · each goes as its own WhatsApp message; your text is the caption`}</span>
+                    {!progress && <span className="flex shrink-0 gap-3">
+                      {files.length < MAX_FILES && <button type="button" onClick={() => setAttachMenu(true)} className="font-semibold text-brand-700 hover:underline">+ Add more</button>}
+                      {files.length > 1 && <button type="button" onClick={() => setFiles([])} className="font-semibold text-ink-3 hover:text-ink">Clear all</button>}
+                    </span>}
+                  </div>
+                  <ul className="scroll-thin max-h-48 space-y-1.5 overflow-y-auto">
+                    {files.map((f, i) => (
+                      <li key={`${f.name}-${f.size}-${f.lastModified}-${i}`} className="flex items-center gap-3 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-line">
+                        <FileIcon f={f} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium text-ink">{f.name}</div>
+                          <div className="text-2xs text-ink-3">{fileKind(f)} · {fmtSize(f.size)}</div>
+                        </div>
+                        {!progress && <button type="button" onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`} className="rounded-full p-1.5 text-ink-3 hover:bg-slate-100 hover:text-ink"><X className="h-4 w-4" /></button>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {recorder.recording ? (
+                <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50/60 p-1.5 pl-3">
+                  <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" aria-hidden />
+                  <span className="flex-1 text-sm font-medium text-red-700">Recording… {Math.floor(recorder.secs / 60)}:{String(recorder.secs % 60).padStart(2, "0")}</span>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => recorder.cancel()} title="Discard"><Trash2 className="h-4 w-4" /> Cancel</Button>
+                  <Button type="button" size="sm" onClick={sendVoice}><SendHorizontal className="h-4 w-4" /> Send voice note</Button>
+                </div>
+              ) : (
+              <div onDragOver={(e) => { if (canAttach) e.preventDefault(); }} onDrop={(e) => { if (canAttach) { e.preventDefault(); addFiles(e.dataTransfer.files); } }}
+                className={clsx("flex items-end gap-2 rounded-xl border p-1.5 transition-colors focus-within:ring-2", noteMode ? "border-amber-300 bg-amber-50/50 focus-within:ring-amber-300/40" : "border-line-strong focus-within:border-brand-600 focus-within:ring-brand-600/20")}>
+                {canAttach && <div className="relative">
+                  <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+                  <input ref={mediaInput} type="file" multiple accept="image/*,video/*" className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setAttachMenu((v) => !v)} title="Attach photos, videos, PDFs or documents (select several at once)" aria-label="Attach files" aria-expanded={attachMenu} disabled={!!progress}><Paperclip className="h-4 w-4" /></Button>
+                  {attachMenu && <>
+                    <div className="fixed inset-0 z-30" onClick={() => setAttachMenu(false)} aria-hidden />
+                    <div role="menu" className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-xl border border-line bg-white py-1 shadow-lg">
+                      {[
+                        { icon: ImageIcon, tone: "bg-violet-50 text-violet-600", label: "Photos & videos", hint: "Pick several from your gallery", input: mediaInput },
+                        { icon: FileText, tone: "bg-sky-50 text-sky-600", label: "Documents & files", hint: "PDF, Word, Excel, audio… several at once", input: fileInput },
+                      ].map(({ icon: Icon, tone, label, hint, input }) => (
+                        <button key={label} type="button" role="menuitem" onClick={() => { setAttachMenu(false); input.current?.click(); }}
+                          className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-50 active:bg-slate-100">
+                          <span className={clsx("flex h-9 w-9 shrink-0 items-center justify-center rounded-full", tone)}><Icon className="h-4 w-4" /></span>
+                          <span className="min-w-0"><span className="block text-sm font-medium text-ink">{label}</span><span className="block text-2xs text-ink-3">{hint}</span></span>
+                        </button>
+                      ))}
+                      <div className="border-t border-line px-3 py-2 text-2xs text-ink-3">
+                        {touchDevice() ? "Tip: tap several items in the picker, then Done / Select." : "Tip: hold Ctrl and click to pick several files (Shift+click for a range), or drag files here."}
+                      </div>
+                    </div>
+                  </>}
+                </div>}
+                <textarea aria-label={noteMode ? "Internal note" : "Message"} rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onPaste={(e) => { if (canAttach && e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }} autoFocus={!touchDevice()}
                   placeholder={noteMode ? "Write an internal note…" : "Type a WhatsApp message…"} enterKeyHint={touchDevice() ? "enter" : "send"}
                   className="max-h-40 min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base outline-none placeholder:text-ink-4 sm:min-h-[36px] sm:py-1.5 sm:text-sm" />
                 <Button type="button" size="sm" variant={noteMode ? "subtle" : "ghost"} onClick={() => setNoteMode(!noteMode)} aria-pressed={noteMode} title="Toggle internal note">
                   <StickyNote className="h-4 w-4" />{noteMode ? "Note" : ""}
                 </Button>
-                <Button type="submit" size="sm" variant={noteMode ? "secondary" : "primary"} disabled={!text.trim()} loading={send.isPending}>
-                  {noteMode ? "Save note" : <><SendHorizontal className="h-4 w-4" /> Send</>}
-                </Button>
+                {canAttach && !text.trim() && !files.length
+                  ? <Button type="button" size="sm" onClick={startVoice} title="Record a voice note" aria-label="Record a voice note" loading={sendFile.isPending}><Mic className="h-4 w-4" /></Button>
+                  : <Button type="submit" size="sm" variant={noteMode ? "secondary" : "primary"} disabled={!text.trim() && !(files.length && canAttach)} loading={send.isPending || sendFile.isPending || !!progress}>
+                      {noteMode ? "Save note" : <><SendHorizontal className="h-4 w-4" /> Send</>}
+                    </Button>}
               </div>
+              )}
+              {human && !c.window_open && !noteMode && <div className="mt-1.5 text-2xs text-ink-4">Files and voice notes can be sent once the customer replies (WhatsApp 24-hour window).</div>}
               {noteMode && (!human || !c.window_open) && <button type="button" onClick={() => setNoteMode(false)} className="mt-1.5 text-xs font-medium text-ink-3 hover:text-ink">Cancel note</button>}
             </form>
           )}

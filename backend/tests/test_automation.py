@@ -10,7 +10,7 @@ from app.models import Conversation, FollowUp, ImportBatch, Lead, LeadRequiremen
 from app.services import importer, whatsapp, workers
 from app.services.conversations import compute_priority
 from app.services.webhooks import process_payload
-from tests.helpers import HEADER, inbound, row, setup_mapped_form, status_event
+from tests.helpers import HEADER, inbound, row, setup_mapped_form, status_event, template_button
 
 WA = "919812345678"  # how WhatsApp sends +91 98123 45678
 
@@ -451,6 +451,63 @@ def test_held_back_lead_is_messaged_automatically_once_ready(db, sent, monkeypat
     workers.run_sheet_sync("test")
     drain()
     assert len(sent) == 1 and sent[0]["type"] == "template"
+
+
+def test_opening_uses_best_approved_template_with_lead_details(db, sent, monkeypatch):
+    body = ("Hi {{1}}, we have received your enquiry for {{2}}. Looking for: {{3}}. Budget: {{4}}. "
+            "Preferred location: {{5}}. Tap Continue to answer a few quick questions.")
+    monkeypatch.setattr(whatsapp, "approved_templates", lambda *a, **k: [
+        {"name": "hello_world", "language": "en_US", "category": "UTILITY", "body": "Welcome", "params": 0, "buttons": []},
+        {"name": "lead_enquiry_details", "language": "en", "category": "UTILITY", "body": body, "params": 5,
+         "buttons": ["Continue", "Not now"]}])
+    setup_mapped_form(db)
+    r = row("200", name="Rajat Kumar")
+    r[5], r[11], r[12] = "SNN Manyata", "Villa / Independent house", "₹50–80 Lakh"
+    run_import(db, [r])
+    drain()
+    t = sent[0]["template"]
+    assert t["name"] == "lead_enquiry_details" and t["language"]["code"] == "en"
+    values = [p["text"] for p in t["components"][0]["parameters"]]
+    assert values == ["Rajat", "SNN Manyata", "Villa / Independent house", "₹50–80 Lakh", "Not specified"]
+    msg = db.scalar(select(Message).where(Message.direction == "out"))
+    assert msg.body.startswith("Hi Rajat, we have received your enquiry for SNN Manyata.")
+
+    # Tapping "Continue" on the template starts the questions.
+    process_payload(db, template_button("tb1", WA, "Continue", ts=str(int(time.time()))))
+    drain()
+    assert sent[-1]["type"] == "interactive"
+
+
+def test_opening_falls_back_to_hello_world_until_approved(db, sent, monkeypatch):
+    monkeypatch.setattr(whatsapp, "approved_templates", lambda *a, **k: [
+        {"name": "hello_world", "language": "en_US", "category": "UTILITY", "body": "Welcome", "params": 0, "buttons": []}])
+    setup_mapped_form(db)
+    run_import(db, [row("201")])
+    drain()
+    assert sent[0]["template"]["name"] == "hello_world" and "components" not in sent[0]["template"]
+
+
+def test_new_number_waits_for_flow_template_instead_of_hello_world(db, sent, monkeypatch):
+    """With the generic fallback off, a new number never gets hello_world: it waits for approval."""
+    from app.core.config import get_settings
+    from app.services import sheets
+
+    monkeypatch.setattr(get_settings(), "whatsapp_allow_generic_opening", False)
+    approved = [{"name": "hello_world", "language": "en_US", "category": "UTILITY", "body": "Welcome", "params": 0,
+                 "buttons": []}]
+    monkeypatch.setattr(whatsapp, "approved_templates", lambda *a, **k: list(approved))
+    setup_mapped_form(db)
+    rows = [HEADER, row("300")]
+    monkeypatch.setattr(sheets, "read_rows", lambda *a, **k: ("Leads", rows))
+    workers.run_sheet_sync("test")
+    drain()
+    assert sent == []  # held: only hello_world is approved
+
+    approved.append({"name": "lead_enquiry_details", "language": "en", "category": "UTILITY",
+                     "body": "Hi {{1}}, enquiry for {{2}}: {{3}}, {{4}}, {{5}}.", "params": 5, "buttons": ["Continue"]})
+    workers.run_sheet_sync("test")
+    drain()
+    assert len(sent) == 1 and sent[0]["template"]["name"] == "lead_enquiry_details"
 
 
 def test_closing_message_says_stop_ends_this_chat():

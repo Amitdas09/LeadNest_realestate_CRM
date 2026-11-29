@@ -166,14 +166,34 @@ function FlowsTab() {
               </>}
             </div>
             <input className="input mb-2" disabled={!admin} value={q.prompt} onChange={(e) => setQ(i, { prompt: e.target.value })} placeholder="Question the customer sees" />
+            <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600">
+              <label className="flex items-center gap-1.5"><Toggle checked={!!q.team_option} disabled={!admin} onChange={(v) => setQ(i, { team_option: v || null })} /> “Speak to our team” choice</label>
+              <label className="flex items-center gap-1.5"><Toggle checked={!!q.allow_text} disabled={!admin} onChange={(v) => setQ(i, { allow_text: v || null })} /> Customer can type an answer</label>
+              {q.allow_text && (
+                <label className="flex items-center gap-1.5">Typed answer goes to
+                  <select className="input h-7 w-auto py-0 text-[11px]" disabled={!admin} value={q.text_next || ""} onChange={(e) => setQ(i, { text_next: e.target.value || null })}>
+                    <option value="">{i + 1 < qs.length ? `Q${i + 2}` : "Closing message"}</option>
+                    {qs.slice(i + 2).map((t: any, j: number) => <option key={t.key} value={t.key}>Q{i + 3 + j} {t.label}</option>)}
+                    <option value={END}>Closing message</option><option value={HANDOFF}>Hand to a person</option>
+                  </select></label>
+              )}
+              {q.key === "budget" && q.allow_text && (
+                <label className="flex items-center gap-1.5"><Toggle checked={!!q.budget_check} disabled={!admin} onChange={(v) => setQ(i, { budget_check: v || null })} /> Typed budget below the starting price goes to
+                  <select className="input h-7 w-auto py-0 text-[11px]" disabled={!admin || !q.budget_check} value={q.low_budget_next || ""} onChange={(e) => setQ(i, { low_budget_next: e.target.value || null })}>
+                    <option value="">—</option>
+                    {qs.slice(i + 1).map((t: any, j: number) => <option key={t.key} value={t.key}>Q{i + 2 + j} {t.label}</option>)}
+                  </select></label>
+              )}
+              {q.form_field && <span className="rounded bg-slate-100 px-1.5 py-0.5">Skipped when the lead form already answered “{q.form_field}”</span>}
+            </div>
             <div className="overflow-hidden rounded-lg border border-slate-200">
               <div className="grid grid-cols-[minmax(0,1fr)_190px_28px] gap-2 bg-slate-50 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                <span>Button (max 20 chars)</span><span>Then go to</span><span />
+                <span>Answer (20 chars for buttons, 24 in a list)</span><span>Then go to</span><span />
               </div>
               {q.options.map((o: any, k: number) => (
                 <div key={o.id} className="border-t border-slate-100 px-2 py-1.5">
                   <div className="grid grid-cols-[minmax(0,1fr)_190px_28px] items-center gap-2">
-                    <input className="input py-1 text-xs" maxLength={20} disabled={!admin} value={o.title} onChange={(e) => setOpt(i, k, { title: e.target.value })} />
+                    <input className="input py-1 text-xs" maxLength={24} disabled={!admin} value={o.title} onChange={(e) => setOpt(i, k, { title: e.target.value })} />
                     <select className="input py-1 text-xs" disabled={!admin} value={o.next || ""} onChange={(e) => setOpt(i, k, { next: e.target.value || null })}>
                       <option value="">{i + 1 < qs.length ? `Next: Q${i + 2} ${qs[i + 1].label}` : "Closing message"}</option>
                       {qs.slice(i + 2).map((t: any, j: number) => <option key={t.key} value={t.key}>Q{i + 3 + j} {t.label}</option>)}
@@ -186,12 +206,17 @@ function FlowsTab() {
                   </div>
                   <input className="input mt-1 py-1 text-[11px]" disabled={!admin} value={o.reply || ""} onChange={(e) => setOpt(i, k, { reply: e.target.value || null })}
                     placeholder="Optional reply sent right after this choice (e.g. '📅 Great! We'll plan your visit.')" />
+                  <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                    <input className="input py-1 text-[11px]" maxLength={72} disabled={!admin} value={o.description || ""} onChange={(e) => setOpt(i, k, { description: e.target.value || null })}
+                      placeholder="Optional second line in a list (e.g. 'Property management and rental assistance')" />
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600"><Toggle checked={!!o.send_brochure} disabled={!admin} onChange={(v) => setOpt(i, k, { send_brochure: v || null })} /> Send brochure</label>
+                  </div>
                 </div>
               ))}
             </div>
-            {admin && q.options.length < 3 && (
+            {admin && q.options.length + (q.team_option ? 1 : 0) < 10 && (
               <button onClick={() => { const id = `${q.key}_${Date.now().toString(36)}`; setQ(i, { options: [...q.options, { id, title: "New option", value: id }] }); }}
-                className="mt-1.5 rounded-md border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-500 hover:border-teal hover:text-teal-700">+ option (max 3 buttons)</button>
+                className="mt-1.5 rounded-md border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-500 hover:border-teal hover:text-teal-700">+ option (up to 3 show as buttons, more as a list of up to 10)</button>
             )}
           </div>
         ))}

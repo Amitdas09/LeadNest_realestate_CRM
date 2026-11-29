@@ -53,6 +53,27 @@ class Settings(BaseSettings):
     # so a half-typed or copied row is never messaged with the wrong details.
     sheet_require_lead_id: bool = True
 
+    # Files and voice notes sent or received in WhatsApp chats are kept here (a Docker volume in production).
+    media_dir: str = "data/media"
+
+    # Public address of the CRM, used in alert emails ("Open the lead: <url>/leads/<id>").
+    public_url: str = ""
+    # Sales alert emails (off unless SMTP_HOST and SMTP_FROM are set). The lead's owner is always
+    # included; SALES_ALERT_EMAILS adds fixed recipients (comma-separated).
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
+    sales_alert_emails: str = ""
+
+    # Reminders to customers who never replied to the welcome message (WhatsApp templates; off by default).
+    whatsapp_reminders_enabled: bool = False
+    # Approved template per reminder ("name:language"), sent after the matching number of hours.
+    whatsapp_reminder_templates: str = "lead_reminder_1:en,lead_reminder_2:en,lead_reminder_3:en,lead_reminder_4:en"
+    whatsapp_reminder_hours: str = "2.5,24,60,144"
+
     # WhatsApp Cloud API
     whatsapp_api_version: str = "v23.0"
     whatsapp_phone_number_id: str = ""
@@ -65,6 +86,12 @@ class Settings(BaseSettings):
     # hello_world is pre-approved on every test number.
     whatsapp_opening_template: str = "hello_world"
     whatsapp_opening_template_lang: str = "en_US"
+    # Preferred opening templates, best first ("name:language"). The first one Meta has APPROVED is
+    # used; until then the fallback above (hello_world) goes out. Switching happens automatically.
+    whatsapp_opening_templates: str = "lead_enquiry_details:en,property_enquiry_welcome:en"
+    # False = never open a new chat with the generic fallback (hello_world): a new lead waits until one
+    # of the preferred templates is approved, then gets it automatically.
+    whatsapp_allow_generic_opening: bool = True
     # Template used to carry an agent's typed message when the 24-hour window is closed.
     # Body must have {{1}} = customer first name and {{2}} = the agent's text.
     whatsapp_agent_template: str = "agent_message"

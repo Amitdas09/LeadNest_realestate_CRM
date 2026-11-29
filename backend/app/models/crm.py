@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
 
-LEAD_STATUSES = ("new", "contacted", "qualified", "site_visit", "negotiation", "won", "lost", "nurture")
+LEAD_STATUSES = ("new", "contacted", "follow_up", "qualified", "site_visit", "negotiation", "won", "lost", "nurture")
 PRIORITIES = ("hot", "warm", "cold")
 CONSENT = ("opted_in", "unknown", "opted_out")
 PROPERTY_TYPES = ("apartment", "plot", "villa", "commercial")
@@ -47,6 +47,10 @@ class Property(TimestampMixin, Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     brochure_url: Mapped[str | None] = mapped_column(String(500))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    # Shown to customers with the property card (e.g. "2 villas available"); kept current by the admin.
+    availability: Mapped[str | None] = mapped_column(String(300))
+    # This property's own question flow. Empty = chosen from "Looking For" / the lead form mapping.
+    flow_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("question_flows.id", ondelete="SET NULL"))
 
 
 class QuestionFlow(TimestampMixin, Base):

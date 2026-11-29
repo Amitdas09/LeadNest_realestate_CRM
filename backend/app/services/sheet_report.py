@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Lead, Message
 from app.services import sheets
-from app.services.conversations import is_suppressed, missing_details
+from app.services.conversations import is_suppressed, missing_details, now, opening_template, phone_window
 from app.services.importer import parse_rows
 from app.services.phones import mask_phone
 
@@ -63,6 +63,9 @@ def lead_outcome(db: Session, lead: Lead, first: Message | None) -> tuple[str, s
         return "not_messaged", 'No question flow — pick "Looking For" in the sheet, or map the form'
     if is_suppressed(db, lead.phone_e164):
         return "not_messaged", "This number is on the opt-out list"
+    window = phone_window(db, lead)
+    if (window is None or window <= now()) and opening_template() is None:
+        return "waiting", "Waiting for Meta to approve your welcome template — sends automatically once approved"
     return "waiting", "Ready — the first message goes out with the next check"
 
 

@@ -153,6 +153,25 @@ def demo_sheet(phone: str) -> int:
     return 0
 
 
+def whatsapp_templates(submit: bool) -> int:
+    """List the brief's templates; with submit=True create them on the WhatsApp account (for approval)."""
+    from app.services.flows_sauvage import TEMPLATES
+
+    s = get_settings()
+    ok = True
+    for t in TEMPLATES:
+        body = next(c["text"] for c in t["components"] if c["type"] == "BODY")
+        buttons = [b["text"] for c in t["components"] if c["type"] == "BUTTONS" for b in c["buttons"]]
+        print(f"- {t['name']} ({t['category']}): {body[:70].replace(chr(10), ' ')}… {buttons or ''}")
+        if submit:
+            r = requests.post(f"https://graph.facebook.com/{s.whatsapp_api_version}/{s.whatsapp_business_account_id}"
+                              "/message_templates", json=t, timeout=30,
+                              headers={"Authorization": f"Bearer {s.whatsapp_access_token}"})
+            print(f"    submit: HTTP {r.status_code} {r.text[:200]}")
+            ok = ok and r.ok
+    return 0 if ok else 1
+
+
 def sheet_layout(drop_extra: bool) -> int:
     from app.services.sheet_layout import apply_layout
 
@@ -200,6 +219,10 @@ def main() -> int:
     p.add_argument("--phone", required=True)
     p = sub.add_parser("whatsapp-webhook", help="Register the webhook URL with Meta")
     p.add_argument("--url", required=True, help="Public HTTPS base URL (e.g. the cloudflared tunnel)")
+    p = sub.add_parser("seed-sauvage", help="Create the Sauvage Homes properties and their question flows")
+    p.add_argument("--overwrite", action="store_true", help="Reset the three flows to the brief's version")
+    p = sub.add_parser("whatsapp-templates", help="Show (or --submit to Meta) the Sauvage Homes templates")
+    p.add_argument("--submit", action="store_true", help="Submit them for Meta approval")
     p = sub.add_parser("sheet-layout", help="Give the lead sheet the standard clean layout (keeps every lead)")
     p.add_argument("--drop-extra", action="store_true",
                    help="Remove columns LeadNest does not use (e.g. old budget/timeline questions)")
@@ -217,6 +240,14 @@ def main() -> int:
         return demo_sheet(args.phone)
     if args.command == "whatsapp-webhook":
         return whatsapp_webhook(args.url)
+    if args.command == "seed-sauvage":
+        from app.services.flows_sauvage import seed_sauvage
+
+        with SessionLocal() as db:
+            print(seed_sauvage(db, overwrite=args.overwrite))
+        return 0
+    if args.command == "whatsapp-templates":
+        return whatsapp_templates(args.submit)
     if args.command == "sheet-layout":
         return sheet_layout(args.drop_extra)
     return 1

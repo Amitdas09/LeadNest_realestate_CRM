@@ -22,6 +22,26 @@ export class ApiError extends Error {
 
 type Opts = { method?: string; body?: unknown; query?: Record<string, any> };
 
+function authHeaders(): Record<string, string> {
+  const token = auth.get();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** POST a multipart form (file uploads). */
+export async function upload<T = any>(path: string, form: FormData): Promise<T> {
+  const res = await fetch(path, { method: "POST", headers: authHeaders(), body: form });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, data);
+  return data as T;
+}
+
+/** GET a file with the login token (img/video tags can't send it themselves). */
+export async function fetchBlob(path: string): Promise<Blob> {
+  const res = await fetch(path, { headers: authHeaders() });
+  if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
+  return res.blob();
+}
+
 export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
   const url = new URL(path, window.location.origin);
   Object.entries(opts.query || {}).forEach(([k, v]) => {

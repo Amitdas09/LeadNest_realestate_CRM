@@ -6,12 +6,13 @@ import { Button, Card, Empty, ErrorBox, Field, Loading, PageHeader, Toggle, useT
 import { api } from "../lib/api";
 import { inr } from "../lib/format";
 
-const BLANK = { name: "", property_type: "apartment", location: "", price_min: "", price_max: "", possession: "", description: "", brochure_url: "", is_active: true };
+const BLANK = { name: "", property_type: "apartment", location: "", price_min: "", price_max: "", possession: "", description: "", brochure_url: "", availability: "", flow_id: "", is_active: true };
 
 export default function Properties() {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: ["properties"], queryFn: () => api("/api/v1/properties") });
+  const flows = useQuery({ queryKey: ["flows"], queryFn: () => api("/api/v1/flows") });
   const [selected, setSelected] = useState<string | "new" | null>(null);
   const [f, setF] = useState<any>(BLANK);
   const items = q.data?.items || [];
@@ -20,13 +21,13 @@ export default function Properties() {
   useEffect(() => { if (!selected && items.length) setSelected(items[0].id); }, [items, selected]);
   useEffect(() => {
     if (selected === "new") setF(BLANK);
-    else if (current) setF({ ...current, price_min: current.price_min ?? "", price_max: current.price_max ?? "", possession: current.possession ?? "", brochure_url: current.brochure_url ?? "" });
+    else if (current) setF({ ...current, price_min: current.price_min ?? "", price_max: current.price_max ?? "", possession: current.possession ?? "", brochure_url: current.brochure_url ?? "", availability: current.availability ?? "", flow_id: current.flow_id ?? "" });
   }, [selected, current?.id, current?.updated_at]);
 
   const save = useMutation({
     mutationFn: () => {
       const body = { ...f, price_min: f.price_min === "" ? null : Number(f.price_min), price_max: f.price_max === "" ? null : Number(f.price_max),
-        possession: f.possession || null, brochure_url: f.brochure_url || null };
+        possession: f.possession || null, brochure_url: f.brochure_url || null, availability: f.availability || null, flow_id: f.flow_id || null };
       delete body.id; delete body.lead_count; delete body.forms; delete body.updated_at;
       return selected === "new" ? api("/api/v1/properties", { body }) : api(`/api/v1/properties/${selected}`, { method: "PUT", body });
     },
@@ -66,7 +67,15 @@ export default function Properties() {
                 <Field label="Top price (₹)" error={err.price_max} hint={f.price_max ? inr(Number(f.price_max)) : undefined}>
                   <input className="input" type="number" min={0} value={f.price_max} onChange={up("price_max")} /></Field>
                 <Field label="Possession"><input className="input" value={f.possession} onChange={up("possession")} placeholder="Ready to move / Dec 2027" /></Field>
-                <Field label="Brochure link"><input className="input" value={f.brochure_url} onChange={up("brochure_url")} placeholder="https://…" /></Field>
+                <Field label="Brochure (PDF link)" hint="A public https link to the PDF. Sent as a document when a customer asks for the brochure.">
+                  <input className="input" value={f.brochure_url} onChange={up("brochure_url")} placeholder="https://…/brochure.pdf" /></Field>
+                <Field label="Availability" hint="Shown to customers, e.g. “2 villas available”. Leave empty until confirmed.">
+                  <input className="input" value={f.availability} onChange={up("availability")} placeholder="2 villas available" /></Field>
+                <Field label="Question flow" hint="This property's own WhatsApp questions. Empty = chosen from “Looking For”.">
+                  <select className="input" value={f.flow_id} onChange={up("flow_id")}>
+                    <option value="">Automatic (from “Looking For”)</option>
+                    {(flows.data?.items || []).map((fl: any) => <option key={fl.id} value={fl.id}>{fl.name}</option>)}
+                  </select></Field>
                 <div className="md:col-span-2"><Field label="Description (for agents)"><textarea className="input min-h-[90px]" value={f.description} onChange={up("description")} /></Field></div>
                 <label className="flex items-center gap-2 text-xs"><Toggle checked={f.is_active} onChange={(v) => setF({ ...f, is_active: v })} /> Active</label>
                 {current?.forms?.length > 0 && (

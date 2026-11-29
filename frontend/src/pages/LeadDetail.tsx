@@ -8,7 +8,7 @@ import { api } from "../lib/api";
 import { isManager, useAuth } from "../lib/auth";
 import { ACTION_LABEL, dateTime, humanize, STATUS_LABEL, timeAgo } from "../lib/format";
 
-const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "won"];
+const STAGES = ["new", "contacted", "follow_up", "qualified", "site_visit", "negotiation", "won"];
 
 export default function LeadDetail() {
   const { id } = useParams();
@@ -66,7 +66,7 @@ export default function LeadDetail() {
           </div>
         </div>
         {/* Stage tracker */}
-        <ol className="mt-5 grid grid-cols-6 gap-1.5" aria-label="Sales stage">
+        <ol className="mt-5 grid grid-cols-7 gap-1.5" aria-label="Sales stage">
           {STAGES.map((s, i) => {
             const reached = stageIdx >= 0 && i <= stageIdx;
             return (

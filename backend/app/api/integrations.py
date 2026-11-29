@@ -16,6 +16,7 @@ from app.core.db import SessionLocal, get_db
 from app.core.errors import ApiError
 from app.models import AppState, Role, Suppression, User
 from app.services import audit, sheets, signals, webhooks, whatsapp
+from app.services.conversations import opening_template
 from app.services.phones import mask_phone, normalize_phone
 
 router = APIRouter(tags=["integrations"])
@@ -41,7 +42,9 @@ def status(db: Session = Depends(get_db), _: User = Depends(require_roles(Role.A
             "token_present": bool(s.whatsapp_access_token),
             "app_secret_present": bool(s.whatsapp_app_secret),
             "verify_token_present": bool(s.whatsapp_verify_token),
-            "opening_template": s.whatsapp_opening_template,
+            # The template new chats actually open with (the best approved one), not just the fallback.
+            "opening_template": ((opening_template() or ("waiting for Meta to approve your welcome template",))[0]
+                                 if s.whatsapp_configured else s.whatsapp_opening_template),
             "api_version": s.whatsapp_api_version,
             "last_webhook_at": hook.value.get("at") if hook else None,
             "webhook_path": "/webhooks/whatsapp",

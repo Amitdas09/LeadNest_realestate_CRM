@@ -26,6 +26,7 @@ def _prop(p: Property, lead_count: int = 0, forms: list | None = None) -> dict[s
     return {"id": str(p.id), "name": p.name, "property_type": p.property_type, "location": p.location,
             "price_min": p.price_min, "price_max": p.price_max, "possession": p.possession,
             "description": p.description, "brochure_url": p.brochure_url, "is_active": p.is_active,
+            "availability": p.availability, "flow_id": str(p.flow_id) if p.flow_id else None,
             "lead_count": lead_count, "forms": forms or [], "updated_at": p.updated_at}
 
 
@@ -39,6 +40,10 @@ class PropertyIn(BaseModel):
     description: str = Field("", max_length=5000)
     brochure_url: str | None = Field(None, max_length=500)
     is_active: bool = True
+    # e.g. "2 villas available" (shown to customers with the property card)
+    availability: str | None = Field(None, max_length=300)
+    # The property's own question flow (empty = chosen from "Looking For" / the form mapping)
+    flow_id: uuid.UUID | None = None
 
 
 @router.get("/properties")
@@ -59,9 +64,15 @@ def _check_prices(body: PropertyIn) -> None:
                        {"price_min": "Must be ≤ maximum"})
 
 
+def _check_flow(db: Session, body: PropertyIn) -> None:
+    if body.flow_id is not None and db.get(QuestionFlow, body.flow_id) is None:
+        raise ApiError(422, "validation_error", "That question flow does not exist.", {"flow_id": "Unknown flow"})
+
+
 @router.post("/properties", status_code=201)
 def create_property(body: PropertyIn, db: Session = Depends(get_db), user: User = Depends(staff)):
     _check_prices(body)
+    _check_flow(db, body)
     p = Property(**body.model_dump())
     db.add(p)
     try:
@@ -80,7 +91,9 @@ def update_property(prop_id: uuid.UUID, body: PropertyIn, db: Session = Depends(
     if p is None:
         raise ApiError(404, "not_found", "Property not found.")
     _check_prices(body)
-    changed = {k: v for k, v in body.model_dump().items() if getattr(p, k) != v}
+    _check_flow(db, body)
+    # Only the fields that were sent change, so an older screen can't clear newer fields (e.g. flow_id).
+    changed = {k: v for k, v in body.model_dump(exclude_unset=True).items() if getattr(p, k) != v}
     for k, v in changed.items():
         setattr(p, k, v)
     audit.record(db, action="property.update", entity_type="property", entity_id=p.id, actor=user,
@@ -169,29 +182,49 @@ class OptionIn(BaseModel):
     next: str | None = Field(None, max_length=50)
     # Optional message sent right after the customer picks this option.
     reply: str | None = Field(None, max_length=1000)
+    # Second line under the title in a WhatsApp list (titles are limited to 24 characters).
+    description: str | None = Field(None, max_length=72)
+    # Send the property's brochure (PDF) right after this choice.
+    send_brochure: bool | None = None
 
 
 class QuestionIn(BaseModel):
     key: str = Field(min_length=1, max_length=50, pattern=r"^[a-z0-9_]+$")
     label: str = Field(min_length=1, max_length=100)
     prompt: str = Field(min_length=1, max_length=1000)
-    options: list[OptionIn] = Field(min_length=2, max_length=10)
+    options: list[OptionIn] = Field(default_factory=list, max_length=10)
+    # The customer may type their own answer (saved as typed); typed answers go to text_next.
+    allow_text: bool | None = None
+    text_next: str | None = Field(None, max_length=50)
+    # Add "Speak to our team" as the last choice (hands the chat to sales).
+    team_option: bool | None = None
+    # More than 3 choices: send them as groups of 3 tap buttons instead of one "View all options" list.
+    as_buttons: bool | None = None
+    # Skip this question when the lead form already answered it (e.g. "interest", "budget").
+    form_field: str | None = Field(None, max_length=50)
+    # Budget question: a typed amount below the property's starting price goes to low_budget_next.
+    budget_check: bool | None = None
+    low_budget_next: str | None = Field(None, max_length=50)
 
     @field_validator("options")
     @classmethod
     def _limits(cls, opts: list[OptionIn]) -> list[OptionIn]:
         if len({o.id for o in opts}) != len(opts):
             raise ValueError("Option ids must be unique.")
-        if len(opts) <= whatsapp.MAX_BUTTONS and any(len(o.title) > whatsapp.MAX_BUTTON_TITLE for o in opts):
-            raise ValueError("Button titles must be 20 characters or fewer.")
         return opts
+
+    def check(self) -> None:
+        if len(self.options) < 2 and not self.allow_text:
+            raise ValueError(f"'{self.label}' needs at least 2 options, or allow the customer to type an answer.")
+        if len(self.options) + (1 if self.team_option else 0) > whatsapp.MAX_LIST_ROWS:
+            raise ValueError(f"'{self.label}' has too many options (WhatsApp lists show at most 10).")
 
 
 class FlowIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     intro_message: str = Field("", max_length=1000)
     closing_message: str = Field("", max_length=1000)
-    questions: list[QuestionIn] = Field(min_length=1, max_length=15)
+    questions: list[QuestionIn] = Field(min_length=1, max_length=25)
     rules: dict[str, Any]
 
     @field_validator("questions")
@@ -204,13 +237,16 @@ class FlowIn(BaseModel):
             raise ValueError("Option ids must be unique across the whole flow.")
         position = {q.key: i for i, q in enumerate(qs)}
         for i, q in enumerate(qs):
-            for o in q.options:
-                if not o.next or o.next in ("__end__", "__handoff__"):
+            q.check()
+            targets = [(o.title, o.next) for o in q.options] + [("typed answer", q.text_next),
+                                                                 ("low budget", q.low_budget_next)]
+            for title, nxt in targets:
+                if not nxt or nxt in ("__end__", "__handoff__"):
                     continue
-                if o.next not in position:
-                    raise ValueError(f"'{q.label}' → '{o.title}' goes to an unknown question.")
-                if position[o.next] <= i:
-                    raise ValueError(f"'{q.label}' → '{o.title}' must go to a later question (no loops).")
+                if nxt not in position:
+                    raise ValueError(f"'{q.label}' → '{title}' goes to an unknown question.")
+                if position[nxt] <= i:
+                    raise ValueError(f"'{q.label}' → '{title}' must go to a later question (no loops).")
         return qs
 
 
